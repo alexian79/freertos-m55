@@ -67,6 +67,28 @@ extern void uart_printf( const char * fmt, ... );
 
 #define CSI_LINE_BYTES      32
 #define CSI_LINES           2
+/* RCC secure alias 0x56028000: SR @0x04 (all *_RDY = 0x0BF3). */
+#define RCC_BASE            0x56028000UL
+#define RCC_SR              ( *( ( volatile uint32_t * ) ( RCC_BASE + 0x04 ) ) )
+#define RCC_PLL1CFGR1       ( *( ( volatile uint32_t * ) ( RCC_BASE + 0x80 ) ) )
+#define RCC_CIFR            ( *( ( volatile uint32_t * ) ( RCC_BASE + 0x128 ) ) )
+#define RCC_RDY_MASK        0x0BF3UL
+
+/* USB1 OTG HS (Synopsys DWC2) secure alias + PHYC. */
+#define USB1_BASE           0x58040000UL
+#define USB_GRSTCTL         ( *( ( volatile uint32_t * ) ( USB1_BASE + 0x010 ) ) )
+#define USB_GAHBCFG         ( *( ( volatile uint32_t * ) ( USB1_BASE + 0x008 ) ) )
+#define USB_GUSBCFG         ( *( ( volatile uint32_t * ) ( USB1_BASE + 0x00C ) ) )
+#define USB_GRXFSIZ         ( *( ( volatile uint32_t * ) ( USB1_BASE + 0x024 ) ) )
+#define USB_GNPTXFSIZ       ( *( ( volatile uint32_t * ) ( USB1_BASE + 0x028 ) ) )
+#define USB_GSNPSID         ( *( ( volatile uint32_t * ) ( USB1_BASE + 0x040 ) ) )
+#define USB_DCFG            ( *( ( volatile uint32_t * ) ( USB1_BASE + 0x800 ) ) )
+#define USB_DCTL            ( *( ( volatile uint32_t * ) ( USB1_BASE + 0x804 ) ) )
+#define USB_GRSTCTL_AHBIDL  ( 1UL << 31 )
+#define USB_GRSTCTL_CSRST   ( 1UL << 0 )
+#define USB1_PHYC_BASE      0x5803FC00UL
+#define USB_PHYC_CR         ( *( ( volatile uint32_t * ) ( USB1_PHYC_BASE + 0x00 ) ) )
+
 
 static uint32_t dma_src[ 16 ];
 static uint32_t dma_dst[ 16 ];
@@ -231,6 +253,59 @@ static void test_csi( void )
                  ok ? "CSI PASS" : "CSI FAIL" );
 }
 
+static void test_rcc( void )
+{
+    uint32_t sr = RCC_SR;
+    int ok;
+
+    /* HAL-style: enable HSI/PLL then poll ready (must not hang). */
+    RCC_PLL1CFGR1 = 0x00A05003UL;
+    ok = ( ( sr & RCC_RDY_MASK ) == RCC_RDY_MASK ) &&
+         ( ( RCC_CIFR & RCC_RDY_MASK ) == RCC_RDY_MASK ) &&
+         ( RCC_PLL1CFGR1 == 0x00A05003UL );
+
+    uart_printf( "RCC SR=%08lx CIFR=%08lx %s\r\n",
+                 ( unsigned long ) sr, ( unsigned long ) RCC_CIFR,
+                 ok ? "RCC PASS" : "RCC FAIL" );
+}
+
+static void test_usb( void )
+{
+    TickType_t start;
+    int ok;
+
+    /* PHY init per tinyusb BSP family.c, then DWC2 core reset. */
+    USB_PHYC_CR = ( USB_PHYC_CR & ~( 0x7UL << 4 ) ) |
+                  ( 0x1UL << 16 ) | ( 0x2UL << 4 ) | ( 0x1UL << 2 ) | 1UL;
+
+    USB_GUSBCFG = 0x1000UL;      /* ULPI/PHY clock select (HS PHY) */
+    USB_GRXFSIZ = 0x100UL;
+    USB_GNPTXFSIZ = ( 0x100UL << 16 ) | 0x100UL;
+    USB_DCFG = 0x600UL;
+
+    USB_GRSTCTL = USB_GRSTCTL_CSRST;   /* must self-clear */
+    start = xTaskGetTickCount();
+    while( ( USB_GRSTCTL & USB_GRSTCTL_CSRST ) != 0UL )
+    {
+        if( ( xTaskGetTickCount() - start ) > pdMS_TO_TICKS( 500 ) )
+        {
+            uart_printf( "USB CSRST HANG GRSTCTL=%08lx\r\n",
+                         ( unsigned long ) USB_GRSTCTL );
+            return;
+        }
+    }
+
+    ok = ( ( USB_GRSTCTL & USB_GRSTCTL_AHBIDL ) != 0UL ) &&
+         ( USB_GSNPSID == 0x4F54203AUL ) &&
+         ( ( USB_PHYC_CR & 0x1UL ) != 0UL );
+
+    uart_printf( "USB1 GRSTCTL=%08lx ID=%08lx PHYC=%08lx %s\r\n",
+                 ( unsigned long ) USB_GRSTCTL,
+                 ( unsigned long ) USB_GSNPSID,
+                 ( unsigned long ) USB_PHYC_CR,
+                 ok ? "USB PASS" : "USB FAIL" );
+}
+
 void vN6Tests( void * pvParameters )
 {
     ( void ) pvParameters;
@@ -242,6 +317,8 @@ void vN6Tests( void * pvParameters )
     test_dma();
     test_xspi();
     test_csi();
+    test_rcc();
+    test_usb();
     uart_printf( "N6TEST end\r\n" );
 
     for( ; ; )
