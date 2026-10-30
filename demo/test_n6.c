@@ -1,7 +1,8 @@
 /*
  * STM32N6 peripheral tests (QEMU -M stm32n6570-dk): GPIO in/out,
- * USART1 RX from the chardev, GPDMA1 mem2mem.  Prints PASS/FAIL lines
- * over USART1; runs as a FreeRTOS task under the ping/pong demo.
+ * USART1 RX from the chardev, GPDMA1 mem2mem, XSPI1 memory-mapped
+ * external RAM, MIPI CSI-2 capture from the backend pipe.
+ * Prints PASS/FAIL lines over USART1; runs as a FreeRTOS task.
  */
 
 #include "FreeRTOS.h"
@@ -40,8 +41,36 @@ extern void uart_printf( const char * fmt, ... );
 #define DMA_CTR1_SINC       ( 1UL << 3 )
 #define DMA_CTR1_DINC       ( 1UL << 19 )
 
+/* XSPI1: register block secure alias 0x58025000; aperture 0x90000000.
+ * CMSIS N6: SR at 0x20 (TCF bit1, BUSY bit6), CR soft-reset bit27. */
+#define XSPI1_BASE          0x58025000UL
+#define XSPI1_CR            ( *( ( volatile uint32_t * ) ( XSPI1_BASE + 0x00 ) ) )
+#define XSPI1_SR            ( *( ( volatile uint32_t * ) ( XSPI1_BASE + 0x20 ) ) )
+#define XSPI1_MEM_BASE      0x90000000UL
+#define XSPI_SR_TCF         ( 1UL << 1 )
+#define XSPI_CR_SOFTRESET   ( 1UL << 27 )
+
+/* CSI: register block secure alias 0x58006000; QEMU capture block +0x800. */
+#define CSI_BASE            0x58006000UL
+#define CSI_REG( o )        ( *( ( volatile uint32_t * ) ( CSI_BASE + ( o ) ) ) )
+#define CSI_CAP_ADDR        CSI_REG( 0x800 )
+#define CSI_CAP_SIZE        CSI_REG( 0x804 )
+#define CSI_CAP_CTRL        CSI_REG( 0x808 )
+#define CSI_CAP_STATUS      CSI_REG( 0x80C )
+#define CSI_CAP_FRAME       CSI_REG( 0x810 )
+#define CSI_CAP_LINES       CSI_REG( 0x814 )
+#define CSI_CAP_BYTES       CSI_REG( 0x818 )
+#define CSI_CAP_ENABLE      ( 1UL << 0 )
+#define CSI_CAP_IRQ_EN      ( 1UL << 1 )
+#define CSI_ST_FRAME_START  ( 1UL << 0 )
+#define CSI_ST_FRAME_END    ( 1UL << 1 )
+
+#define CSI_LINE_BYTES      32
+#define CSI_LINES           2
+
 static uint32_t dma_src[ 16 ];
 static uint32_t dma_dst[ 16 ];
+static uint8_t csi_buf[ CSI_LINES * CSI_LINE_BYTES ];
 
 static void test_gpio( void )
 {
@@ -122,6 +151,86 @@ static void test_dma( void )
                  ( memcmp( dma_src, dma_dst, sizeof dma_src ) == 0 ) ? "PASS" : "FAIL" );
 }
 
+static void test_xspi( void )
+{
+    volatile uint32_t * mem = ( volatile uint32_t * ) XSPI1_MEM_BASE;
+    int ok = 1;
+
+    /* Minimal "init": soft-reset, poke SR/CR, then map-RAM traffic. */
+    XSPI1_CR = XSPI_CR_SOFTRESET;
+    XSPI1_CR = 0UL;
+    XSPI1_SR = 0xFFFFFFFFUL;  /* must accept, never hang */
+
+    for( int i = 0; i < 256; i++ )
+    {
+        mem[ i ] = 0xA5A50000UL + ( uint32_t ) i;
+    }
+
+    for( int i = 0; i < 256; i++ )
+    {
+        if( mem[ i ] != ( 0xA5A50000UL + ( uint32_t ) i ) )
+        {
+            ok = 0;
+            break;
+        }
+    }
+
+    uart_printf( "XSPI1 SR=%08lx mem %s\r\n",
+                 ( unsigned long ) XSPI1_SR,
+                 ( ok && ( ( XSPI1_SR & XSPI_SR_TCF ) != 0UL ) ) ?
+                     "XSPI PASS" : "XSPI FAIL" );
+}
+
+static void test_csi( void )
+{
+    TickType_t start;
+    int ok = 1;
+
+    /* Exercise real CSI init registers (all must accept, no hang). */
+    CSI_REG( 0x04 ) = 0x00000003UL;           /* PCR: lanes */
+    CSI_REG( 0x10 ) = ( 0x1EUL << 16 ) | 1UL; /* VC0CFGR1 RAW8 en */
+    CSI_REG( 0x00 ) = 1UL;                    /* CR EN */
+
+    memset( csi_buf, 0, sizeof csi_buf );
+    CSI_CAP_ADDR = ( uint32_t ) csi_buf;
+    CSI_CAP_SIZE = sizeof csi_buf;
+    CSI_CAP_CTRL = CSI_CAP_ENABLE | CSI_CAP_IRQ_EN;
+
+    /* The run script injects one frame ~3s after boot. */
+    start = xTaskGetTickCount();
+    while( ( CSI_CAP_STATUS & CSI_ST_FRAME_END ) == 0UL )
+    {
+        if( ( xTaskGetTickCount() - start ) > pdMS_TO_TICKS( 8000 ) )
+        {
+            uart_printf( "CSI FRAME END TIMEOUT STATUS=%08lx\r\n",
+                         ( unsigned long ) CSI_CAP_STATUS );
+            return;
+        }
+    }
+
+    for( int i = 0; i < ( CSI_LINES * CSI_LINE_BYTES ); i++ )
+    {
+        if( csi_buf[ i ] != ( uint8_t ) i )
+        {
+            ok = 0;
+            break;
+        }
+    }
+
+    if( ( CSI_CAP_FRAME != 1UL ) || ( CSI_CAP_LINES != CSI_LINES ) ||
+        ( CSI_CAP_BYTES != sizeof csi_buf ) )
+    {
+        ok = 0;
+    }
+
+    uart_printf( "CSI frame=%lu lines=%lu bytes=%lu status=%08lx %s\r\n",
+                 ( unsigned long ) CSI_CAP_FRAME,
+                 ( unsigned long ) CSI_CAP_LINES,
+                 ( unsigned long ) CSI_CAP_BYTES,
+                 ( unsigned long ) CSI_CAP_STATUS,
+                 ok ? "CSI PASS" : "CSI FAIL" );
+}
+
 void vN6Tests( void * pvParameters )
 {
     ( void ) pvParameters;
@@ -131,6 +240,8 @@ void vN6Tests( void * pvParameters )
     test_gpio();
     test_uart_rx();
     test_dma();
+    test_xspi();
+    test_csi();
     uart_printf( "N6TEST end\r\n" );
 
     for( ; ; )
