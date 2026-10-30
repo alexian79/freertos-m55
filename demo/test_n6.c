@@ -269,6 +269,23 @@ static void test_rcc( void )
                  ok ? "RCC PASS" : "RCC FAIL" );
 }
 
+static void test_pwr( void )
+{
+    /* PWR secure alias 0x56024800: HAL USB33RDY / VOSRDY spins. */
+    volatile uint32_t * voscr = ( volatile uint32_t * ) 0x56024820UL;
+    volatile uint32_t * svmcr3 = ( volatile uint32_t * ) 0x5602483CUL;
+    int ok;
+
+    *svmcr3 |= 0x10000UL;   /* USB33EN-ish write */
+    ok = ( ( *svmcr3 & ( 1UL << 18 ) ) != 0UL ) &&
+         ( ( *voscr & ( ( 1UL << 1 ) | ( 1UL << 17 ) ) ) ==
+           ( ( 1UL << 1 ) | ( 1UL << 17 ) ) );
+
+    uart_printf( "PWR VOSCR=%08lx SVMCR3=%08lx %s\r\n",
+                 ( unsigned long ) *voscr, ( unsigned long ) *svmcr3,
+                 ok ? "PWR PASS" : "PWR FAIL" );
+}
+
 static void test_usb( void )
 {
     TickType_t start;
@@ -318,6 +335,7 @@ void vN6Tests( void * pvParameters )
     test_xspi();
     test_csi();
     test_rcc();
+    test_pwr();
     test_usb();
     uart_printf( "N6TEST end\r\n" );
 
