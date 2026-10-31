@@ -136,36 +136,29 @@ static void pwm_duty( uint32_t base, unsigned permille )
 /* ---------------- application ---------------------------------------- */
 #define DUTY_FEED       350U    /* permille; ~420 mm/s surface speed */
 
-typedef enum
-{
-    ST_IDLE,    /* waiting for the sheet on IN */
-    ST_FEED,    /* M1 feeding, M2 parked */
-    ST_RUN,     /* both domains live; M1 drops when IN clears */
-    ST_HANDOFF, /* M1 released, waiting for EXIT events */
-    ST_EJECT,   /* M2 keeps running until the tail leaves the nip */
-    ST_DONE,    /* sheet away; drives parked */
-} tState;
-
-static const char * const pcStateName[] = {
-    "IDLE", "FEED", "RUN", "HANDOFF", "EJECT", "DONE"
-};
-
-#define EJECT_TICKS     ( 450U / portTICK_PERIOD_MS )  /* tail fly-out */
-
-static tState eState = ST_IDLE;
-static bool xExitWasBlocked = false;
-static UBaseType_t uxDoneTicks = 0U;
+/* Multi-note pipelining: point sensors cannot pair events to specific
+ * notes, but every note passes IN -> S1 -> S2 -> EXIT in strict order,
+ * so rising-edge counts per sensor identify how many notes occupy each
+ * zone.  A note needs M1 from entry until its tail nip releases at S2
+ * (tail past the 100 mm nip at ~110 exactly there); it needs M2 from
+ * S1 until its tail has cleared the last nip at EXIT clear.  Counts
+ * are re-armed when every entered note has left, like an auto-reset
+ * batch counter on a real feeder controller. */
+static uint32_t nIn, nS1, nS2, nOut;      /* rising-edge counters */
+static bool pIn, pS1, pS2, pEx;           /* previous sensor levels */
+static int mM1 = 0, mM2 = 0;              /* latched pwm state */
+static bool seeded = false;
 
 static int blocked( uint32_t pin, bool activeHigh )
 {
     return gpio_read( pin ) == ( activeHigh ? 1 : 0 );
 }
 
-static void logEvt( const char * evt, TickType_t now )
+static void logMsg( const char * evt, TickType_t now )
 {
-    uart_printf( "[%4lu ms] %-10s state=%s\n",
+    uart_printf( "[%4lu ms] %-9s in=%u out=%u state=%d%d\n",
                  ( unsigned long ) ( now * portTICK_PERIOD_MS ), evt,
-                 pcStateName[ eState ] );
+                 ( unsigned ) nIn, ( unsigned ) nOut, mM1, mM2 );
 }
 
 void vTransportTask( void * pvParameters )
@@ -178,83 +171,67 @@ void vTransportTask( void * pvParameters )
         int s1 = blocked( PIN_SEN1, true );
         int s2 = blocked( PIN_SEN2, true );
         int ex = blocked( PIN_SEN3, false );
+        int wantM1, wantM2;
 
-        switch( eState ) {
-            case ST_IDLE:
-                if( in ) {
-                    eState = ST_FEED;
-                    pwm_duty( TIM2_BASE, DUTY_FEED );
-                    logEvt( "IN", now );
-                }
-                break;
-
-            case ST_FEED:
-                if( s1 ) {
-                    eState = ST_RUN;
-                    pwm_duty( TIM5_BASE, DUTY_FEED );
-                    logEvt( "S1 M2+", now );
-                }
-                break;
-
-            case ST_RUN:
-                /* M1 must keep gripping until S2: its tail nip releases
-                 * the sheet at ~200 mm exactly here, and a stopped nip
-                 * still pinching the media brakes it (regen drag) --
-                 * releasing on IN- would dead-stop the sheet mid-bed */
-                if( s2 ) {
-                    eState = ST_HANDOFF;
-                    pwm_duty( TIM2_BASE, 0U );
-                    logEvt( "S2 M1-", now );
-                }
-                break;
-
-            case ST_HANDOFF:
-                if( ex && !xExitWasBlocked ) {
-                    xExitWasBlocked = true;
-                    logEvt( "EXIT blk", now );
-                }
-                if( xExitWasBlocked && !ex ) {
-                    eState = ST_EJECT;
-                    uxDoneTicks = ( UBaseType_t ) now;
-                    logEvt( "EXIT clr", now );
-                }
-                break;
-
-            case ST_EJECT:
-                /* keep the takeaway nip spinning so the tail is
-                 * thrown clear; parking here strands the sheet on
-                 * the last roller and the bed never empties */
-                if( ( now - uxDoneTicks ) >= EJECT_TICKS ) {
-                    eState = ST_DONE;
-                    uxDoneTicks = ( UBaseType_t ) now;
-                    pwm_duty( TIM5_BASE, 0U );
-                    logEvt( "M2 eject-", now );
-                }
-                break;
-
-            case ST_DONE:
-                /* sheet gone: park, re-arm on IN like the GUI reset */
-                xExitWasBlocked = false;
-                pwm_duty( TIM2_BASE, 0U );
-                pwm_duty( TIM5_BASE, 0U );
-                if( in ) {
-                    /* a fresh sheet was fed after the reset */
-                    eState = ST_FEED;
-                    pwm_duty( TIM2_BASE, DUTY_FEED );
-                    logEvt( "IN", now );
-                } else if( ( now - uxDoneTicks ) >= ( 1000U /
-                               portTICK_PERIOD_MS ) ) {
-                    uart_printf( "[%4lu ms] COMPLETE  transport-n6\n",
-                                 ( unsigned long ) ( now *
-                                                     portTICK_PERIOD_MS ) );
-                    eState = ST_IDLE;
-                }
-                break;
-
-            default:
-                break;
+        if( !seeded ) {
+            /* a note already on the beams at start counts as entered */
+            seeded = true;
+            pIn = in != 0;
+            pS1 = s1 != 0;
+            pS2 = s2 != 0;
+            pEx = ex != 0;
+            nIn = pIn ? 1U : 0U;
+            nS1 = pS1 ? 1U : 0U;
+            nS2 = pS2 ? 1U : 0U;
+            nOut = 0U;
         }
 
+        if( in && !pIn ) {
+            nIn++;
+            logMsg( "IN blk", now );
+        }
+        if( s1 && !pS1 ) {
+            nS1++;
+            logMsg( "S1 blk", now );
+        }
+        if( s2 && !pS2 ) {
+            nS2++;
+            logMsg( "S2 blk", now );
+        }
+        if( ex && !pEx ) {
+            logMsg( "EXIT blk", now );
+        }
+        if( pEx && !ex ) {
+            nOut++;
+            logMsg( "EXIT clr", now );
+        }
+        pIn = in != 0;
+        pS1 = s1 != 0;
+        pS2 = s2 != 0;
+        pEx = ex != 0;
+
+        /* drive demand from zone occupancy, not a single-note state */
+        wantM1 = in || ( nS1 > nS2 );
+        wantM2 = nS1 > nOut;
+
+        if( wantM1 != mM1 ) {
+            mM1 = wantM1;
+            pwm_duty( TIM2_BASE, mM1 ? DUTY_FEED : 0U );
+            logMsg( mM1 ? "M1 drive" : "M1 off", now );
+        }
+        if( wantM2 != mM2 ) {
+            mM2 = wantM2;
+            pwm_duty( TIM5_BASE, mM2 ? DUTY_FEED : 0U );
+            logMsg( mM2 ? "M2 drive" : "M2 off", now );
+        }
+
+        if( ( nOut > 0U ) && ( nOut == nIn ) ) {
+            /* every entered note has left the bed: re-arm the batch */
+            uart_printf( "[%4lu ms] COMPLETE  transport-n6 notes=%u\n",
+                         ( unsigned long ) ( now * portTICK_PERIOD_MS ),
+                         ( unsigned ) nIn );
+            nIn = nS1 = nS2 = nOut = 0U;
+        }
 
         vTaskDelay( pdMS_TO_TICKS( 10 ) );
     }
