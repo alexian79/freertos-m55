@@ -7,7 +7,12 @@ extern uint32_t SystemCoreClock;
 
 #define configUSE_PREEMPTION                     1
 #define configUSE_TIME_SLICING                   1
+#ifdef N6_TARGET
+/* QEMU stm32n6570-dk drives the Cortex-M55 (and its SysTick) at 1 GHz. */
+#define configCPU_CLOCK_HZ                       ( ( uint32_t ) 1000000000 )
+#else
 #define configCPU_CLOCK_HZ                       ( ( uint32_t ) 32000000 )
+#endif
 #define configTICK_RATE_HZ                       ( ( TickType_t ) 1000 )
 #define configMAX_PRIORITIES                     ( 5 )
 #define configMINIMAL_STACK_SIZE                 ( ( uint16_t ) 128 )

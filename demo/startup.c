@@ -64,7 +64,8 @@ void Default_Handler( void )
     }
 }
 
-#define NIRQ 96
+/* N6 NVIC needs >= 141 entries for LPTIM1 (136); TIM2 is 116. */
+#define NIRQ 141
 
 __attribute__(( used, section( ".vectors" ) ) )
 uint32_t vectors[] = {

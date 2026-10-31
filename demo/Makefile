@@ -6,7 +6,7 @@ OBJCOPY := arm-none-eabi-objcopy
 
 CPUFLAGS := -mcpu=cortex-m55 -mthumb -mfloat-abi=hard -mfpu=auto
 CFLAGS   := $(CPUFLAGS) -O2 -g -Wall -Wextra -ffunction-sections -fdata-sections \
-            -std=c11 -I. -I$(KERNEL)/include -I$(PORT)
+            -std=c11 -MMD -MP -I. -I$(KERNEL)/include -I$(PORT)
 ASFLAGS  := $(CPUFLAGS) -g
 
 LDSCRIPT := freertos.ld
@@ -19,6 +19,7 @@ TARGET     := demo-n6.elf
 EXTRA      := -DN6_TARGET
 N6_SRCS    := test_n6.c
 endif
+CFLAGS   += $(EXTRA)
 
 LDFLAGS  := $(CPUFLAGS) -T $(LDSCRIPT) -nostartfiles -Wl,--gc-sections \
             -Wl,-Map=$(TARGET:.elf=.map) --specs=nosys.specs
@@ -32,8 +33,6 @@ CSRCS := main.c startup.c $(N6_SRCS) \
 
 OBJS := $(CSRCS:.c=.o)
 
-main.o test_n6.o: CFLAGS += $(EXTRA)
-
 all: $(TARGET) $(TARGET:.elf=.bin)
 
 $(TARGET): $(OBJS) $(LDSCRIPT)
@@ -46,6 +45,8 @@ $(TARGET:.elf=.bin): $(TARGET)
 	$(OBJCOPY) -O binary $< $@
 
 clean:
-	rm -f $(OBJS) demo.elf demo.bin demo.map demo-n6.elf demo-n6.bin demo-n6.map
+	rm -f $(OBJS) $(OBJS:.o=.d) demo.elf demo.bin demo.map \
+	      demo-n6.elf demo-n6.bin demo-n6.map
 
+-include $(OBJS:.o=.d)
 .PHONY: all clean
