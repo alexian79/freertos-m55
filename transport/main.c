@@ -197,13 +197,14 @@ void vTransportTask( void * pvParameters )
                 break;
 
             case ST_RUN:
-                if( !in ) {
+                /* M1 must keep gripping until S2: its tail nip releases
+                 * the sheet at ~200 mm exactly here, and a stopped nip
+                 * still pinching the media brakes it (regen drag) --
+                 * releasing on IN- would dead-stop the sheet mid-bed */
+                if( s2 ) {
                     eState = ST_HANDOFF;
                     pwm_duty( TIM2_BASE, 0U );
-                    logEvt( "IN- M1-", now );
-                }
-                if( s2 ) {
-                    logEvt( "S2", now );
+                    logEvt( "S2 M1-", now );
                 }
                 break;
 
