@@ -142,12 +142,15 @@ typedef enum
     ST_FEED,    /* M1 feeding, M2 parked */
     ST_RUN,     /* both domains live; M1 drops when IN clears */
     ST_HANDOFF, /* M1 released, waiting for EXIT events */
+    ST_EJECT,   /* M2 keeps running until the tail leaves the nip */
     ST_DONE,    /* sheet away; drives parked */
 } tState;
 
 static const char * const pcStateName[] = {
-    "IDLE", "FEED", "RUN", "HANDOFF", "DONE"
+    "IDLE", "FEED", "RUN", "HANDOFF", "EJECT", "DONE"
 };
+
+#define EJECT_TICKS     ( 450U / portTICK_PERIOD_MS )  /* tail fly-out */
 
 static tState eState = ST_IDLE;
 static bool xExitWasBlocked = false;
@@ -210,10 +213,21 @@ void vTransportTask( void * pvParameters )
                     logEvt( "EXIT blk", now );
                 }
                 if( xExitWasBlocked && !ex ) {
+                    eState = ST_EJECT;
+                    uxDoneTicks = ( UBaseType_t ) now;
+                    logEvt( "EXIT clr", now );
+                }
+                break;
+
+            case ST_EJECT:
+                /* keep the takeaway nip spinning so the tail is
+                 * thrown clear; parking here strands the sheet on
+                 * the last roller and the bed never empties */
+                if( ( now - uxDoneTicks ) >= EJECT_TICKS ) {
                     eState = ST_DONE;
                     uxDoneTicks = ( UBaseType_t ) now;
                     pwm_duty( TIM5_BASE, 0U );
-                    logEvt( "EXIT clr", now );
+                    logEvt( "M2 eject-", now );
                 }
                 break;
 
