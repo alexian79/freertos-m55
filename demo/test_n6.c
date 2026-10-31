@@ -89,6 +89,130 @@ extern void uart_printf( const char * fmt, ... );
 #define USB1_PHYC_BASE      0x5803FC00UL
 #define USB_PHYC_CR         ( *( ( volatile uint32_t * ) ( USB1_PHYC_BASE + 0x00 ) ) )
 
+/* TIM2 / LPTIM1 / WWDG / IWDG, secure aliases per CMSIS + QEMU machine.
+ * QEMU timer kernel clocks: TIMx 24 MHz, LPTIM 32768 Hz, IWDG LSI 32 kHz,
+ * WWDG 24 MHz (machine contract, overridable with -global ...clk-hz). */
+#define TIM2_BASE           0x50000000UL
+#define TIM2_REG( o )       ( *( ( volatile uint32_t * ) ( TIM2_BASE + ( o ) ) ) )
+#define TIM2_CR1            TIM2_REG( 0x00 )
+#define TIM2_DIER           TIM2_REG( 0x0C )
+#define TIM2_SR             TIM2_REG( 0x10 )
+#define TIM2_EGR            TIM2_REG( 0x14 )
+#define TIM2_CCMR1          TIM2_REG( 0x18 )
+#define TIM2_CCER           TIM2_REG( 0x20 )
+#define TIM2_CNT            TIM2_REG( 0x24 )
+#define TIM2_PSC            TIM2_REG( 0x28 )
+#define TIM2_ARR            TIM2_REG( 0x2C )
+#define TIM2_CCR1           TIM2_REG( 0x34 )
+#define TIM_CR1_CEN         ( 1UL << 0 )
+#define TIM_CR1_OPM         ( 1UL << 3 )
+#define TIM_CR1_ARPE        ( 1UL << 7 )
+#define TIM_DIER_UIE        ( 1UL << 0 )
+#define TIM_DIER_CC1IE      ( 1UL << 1 )
+#define TIM_SR_UIF          ( 1UL << 0 )
+#define TIM_SR_CC1IF        ( 1UL << 1 )
+#define TIM_EGR_UG          ( 1UL << 0 )
+#define TIM_CCMR1_OC1PE     ( 1UL << 3 )
+#define TIM_CCMR1_OC1M_PWM1 ( 6UL << 4 )
+#define TIM_CCER_CC1E       ( 1UL << 0 )
+
+#define LPTIM1_BASE         0x50002400UL
+#define LPTIM_REG( o )      ( *( ( volatile uint32_t * ) ( LPTIM1_BASE + ( o ) ) ) )
+#define LPTIM_ISR           LPTIM_REG( 0x00 )
+#define LPTIM_ICR           LPTIM_REG( 0x04 )
+#define LPTIM_DIER          LPTIM_REG( 0x08 )
+#define LPTIM_CFGR          LPTIM_REG( 0x0C )
+#define LPTIM_CR            LPTIM_REG( 0x10 )
+#define LPTIM_CCR1          LPTIM_REG( 0x14 )
+#define LPTIM_ARR           LPTIM_REG( 0x18 )
+#define LPTIM_CNT           LPTIM_REG( 0x1C )
+#define LPTIM_ISR_CC1IF     ( 1UL << 0 )
+#define LPTIM_ISR_ARRM      ( 1UL << 1 )
+#define LPTIM_ISR_UE        ( 1UL << 7 )
+#define LPTIM_DIER_CC1IE    ( 1UL << 0 )
+#define LPTIM_DIER_ARRMIE   ( 1UL << 1 )
+#define LPTIM_CR_ENABLE     ( 1UL << 0 )
+#define LPTIM_CR_CNTSTRT    ( 1UL << 2 )
+#define LPTIM_CR_COUNTRST   ( 1UL << 3 )
+
+#define WWDG_BASE           0x50002C00UL
+#define WWDG_CR             ( *( ( volatile uint32_t * ) ( WWDG_BASE + 0x00 ) ) )
+#define WWDG_CFR            ( *( ( volatile uint32_t * ) ( WWDG_BASE + 0x04 ) ) )
+#define WWDG_SR             ( *( ( volatile uint32_t * ) ( WWDG_BASE + 0x08 ) ) )
+#define WWDG_CR_WDGA        ( 1UL << 7 )
+#define WWDG_SR_EWIF        ( 1UL << 0 )
+
+#define IWDG_BASE           0x56004800UL
+#define IWDG_KR             ( *( ( volatile uint32_t * ) ( IWDG_BASE + 0x00 ) ) )
+#define IWDG_PR             ( *( ( volatile uint32_t * ) ( IWDG_BASE + 0x04 ) ) )
+#define IWDG_RLR            ( *( ( volatile uint32_t * ) ( IWDG_BASE + 0x08 ) ) )
+#define IWDG_SR             ( *( ( volatile uint32_t * ) ( IWDG_BASE + 0x0C ) ) )
+#define IWDG_SR_ONF         ( 1UL << 8 )
+#define IWDG_KEY_UNLOCK     0x5555UL
+#define IWDG_KEY_RELOAD     0xAAAAUL
+#define IWDG_KEY_START      0xCCCCUL
+
+/* ISERn/ICERn are at 0x04 stride (not 0x20). */
+#define NVIC_ISER( n )      ( *( ( volatile uint32_t * ) ( 0xE000E100UL + 0x04UL * ( n ) ) ) )
+#define NVIC_ICER( n )      ( *( ( volatile uint32_t * ) ( 0xE000E180UL + 0x04UL * ( n ) ) ) )
+
+/* boot counter across the IWDG reset: top of DTCCM, never touched by the
+ * startup code (bss/data live in ITCM) and untouched by QEMU machine
+ * reset (RAM contents survive). */
+#define IWDG_MAGIC_ADDR     ( ( volatile uint32_t * ) 0x3003FFF8UL )
+#define IWDG_MAGIC          0xA5C0FFEEUL
+
+extern volatile uint32_t vectors[];   /* startup.c: writable in ITCM;
+                                       * volatile so handler stores are not
+                                       * dead-store-eliminated */
+
+static volatile uint32_t tim_up_count;
+static volatile uint32_t tim_cc_count;
+static volatile uint32_t lptim_arrm_count;
+static volatile uint32_t lptim_cc_count;
+static volatile uint32_t wwdg_ewi_seen;
+static uint32_t iwdg_keepalive;
+
+void TIM2_IRQHandler( void )
+{
+    uint32_t sr = TIM2_SR;
+
+    if( ( sr & TIM_SR_UIF ) != 0UL )
+    {
+        tim_up_count++;
+    }
+    if( ( sr & TIM_SR_CC1IF ) != 0UL )
+    {
+        tim_cc_count++;
+    }
+    TIM2_SR = ~( sr & ( TIM_SR_UIF | TIM_SR_CC1IF ) ); /* write-0-to-clear */
+}
+
+void LPTIM1_IRQHandler( void )
+{
+    uint32_t isr = LPTIM_ISR;
+
+    if( ( isr & LPTIM_ISR_ARRM ) != 0UL )
+    {
+        lptim_arrm_count++;
+    }
+    if( ( isr & LPTIM_ISR_CC1IF ) != 0UL )
+    {
+        lptim_cc_count++;
+    }
+    LPTIM_ICR = isr & ( LPTIM_ISR_ARRM | LPTIM_ISR_CC1IF );
+}
+
+void WWDG_IRQHandler( void )
+{
+    if( ( WWDG_SR & WWDG_SR_EWIF ) != 0UL )
+    {
+        wwdg_ewi_seen = 1UL;
+        WWDG_CR = WWDG_CR_WDGA | 0x7FUL;   /* refresh before underflow */
+        WWDG_SR = 0UL;                     /* EWIF is cleared by reset or write */
+    }
+}
+
 
 static uint32_t dma_src[ 16 ];
 static uint32_t dma_dst[ 16 ];
@@ -323,9 +447,202 @@ static void test_usb( void )
                  ok ? "USB PASS" : "USB FAIL" );
 }
 
+static void test_tim( void )
+{
+    uint32_t up, cc;
+    TickType_t t0;
+
+    /* Install IRQ handlers in the writable RAM vector table. */
+    vectors[ 16 + 116 ] = ( uint32_t ) & TIM2_IRQHandler;
+
+    TIM2_CR1 = 0UL;
+    TIM2_DIER = 0UL;
+    TIM2_SR = 0UL;
+    /* 24 MHz QEMU TIMx kernel clock / (PSC+1) -> 1 MHz */
+    TIM2_PSC = 23UL;
+    TIM2_ARR = 999UL;             /* update every 1 ms */
+    TIM2_CCR1 = 500UL;            /* CC match mid-period */
+    TIM2_CCMR1 = TIM_CCMR1_OC1M_PWM1 | TIM_CCMR1_OC1PE;
+    TIM2_CCER = TIM_CCER_CC1E;
+    TIM2_EGR = TIM_EGR_UG;        /* load shadow regs */
+    TIM2_SR = 0UL;
+    tim_up_count = 0UL;
+    tim_cc_count = 0UL;
+    TIM2_DIER = TIM_DIER_UIE | TIM_DIER_CC1IE;
+    NVIC_ICER( 116 / 32 ) = 1UL << ( 116 % 32 );
+    NVIC_ISER( 116 / 32 ) = 1UL << ( 116 % 32 );
+    TIM2_CR1 = TIM_CR1_CEN | TIM_CR1_ARPE;
+
+    t0 = xTaskGetTickCount();
+    vTaskDelay( pdMS_TO_TICKS( 20 ) );
+    TIM2_CR1 = TIM_CR1_ARPE;      /* stop */
+    up = tim_up_count;
+    cc = tim_cc_count;
+    uart_printf( "TIM2 up=%lu cc=%lu %s\r\n", ( unsigned long ) up,
+                 ( unsigned long ) cc,
+                 ( ( up >= 15UL ) && ( up <= 30UL ) &&
+                   ( cc >= 15UL ) && ( cc <= 30UL ) ) ?
+                     "TIM2 IRQ PASS" : "TIM2 IRQ FAIL" );
+
+    /* PWM out: 40 Hz 50% duty on PA0 (machine pwm="A0:TIM2:1"); the
+     * AF-mode IDR mirrors the pad, so 10 ms sampling must see both
+     * half-periods of the 25 ms square wave. */
+    TIM2_PSC = 23UL;
+    TIM2_ARR = 24999UL;
+    TIM2_CCR1 = 12499UL;
+    TIM2_EGR = TIM_EGR_UG;
+    TIM2_CR1 = TIM_CR1_CEN | TIM_CR1_ARPE;   /* restart: phase 1 stopped it */
+    GPIO_MODER( 0 ) = ( GPIO_MODER( 0 ) & ~0x3UL ) | 0x2UL;  /* PA0 AF */
+    {
+        int zeros = 0, ones = 0;
+
+        for( int i = 0; i < 12; i++ )
+        {
+            vTaskDelay( pdMS_TO_TICKS( 10 ) );
+            if( ( GPIO_IDR( 0 ) & 1UL ) != 0UL )
+            {
+                ones++;
+            }
+            else
+            {
+                zeros++;
+            }
+        }
+        TIM2_CR1 = 0UL;
+        GPIO_MODER( 0 ) &= ~0x3UL;   /* PA0 back to input */
+        uart_printf( "TIM2 PWM ones=%d zeros=%d %s\r\n", ones, zeros,
+                     ( ( ones > 0 ) && ( zeros > 0 ) ) ?
+                         "TIM2 PWM PASS" : "TIM2 PWM FAIL" );
+    }
+}
+
+static void test_lptim( void )
+{
+    TickType_t start;
+
+    vectors[ 16 + 136 ] = ( uint32_t ) & LPTIM1_IRQHandler;
+
+    LPTIM_CR = LPTIM_CR_COUNTRST;
+    LPTIM_CR = 0UL;
+    LPTIM_ICR = 0xFFFFFFFFUL;
+    LPTIM_CR = LPTIM_CR_ENABLE;
+    start = xTaskGetTickCount();
+    while( ( LPTIM_ISR & LPTIM_ISR_UE ) == 0UL )
+    {
+        if( ( xTaskGetTickCount() - start ) > pdMS_TO_TICKS( 500 ) )
+        {
+            uart_printf( "LPTIM UE TIMEOUT ISR=%08lx LPTIM FAIL\r\n",
+                         ( unsigned long ) LPTIM_ISR );
+            return;
+        }
+    }
+
+    LPTIM_CFGR = 0UL;                 /* kernel clock /1 = 32768 Hz */
+    LPTIM_ARR = 3276UL;               /* wrap every 100 ms */
+    LPTIM_CCR1 = 1638UL;              /* compare mid-period */
+    lptim_arrm_count = 0UL;
+    lptim_cc_count = 0UL;
+    LPTIM_DIER = LPTIM_DIER_ARRMIE | LPTIM_DIER_CC1IE;
+    NVIC_ICER( 136 / 32 ) = 1UL << ( 136 % 32 );
+    NVIC_ISER( 136 / 32 ) = 1UL << ( 136 % 32 );
+    LPTIM_CR = LPTIM_CR_ENABLE | LPTIM_CR_CNTSTRT;
+
+    vTaskDelay( pdMS_TO_TICKS( 450 ) );
+    LPTIM_CR = LPTIM_CR_ENABLE | LPTIM_CR_COUNTRST;
+    NVIC_ICER( 136 / 32 ) = 1UL << ( 136 % 32 );
+
+    uart_printf( "LPTIM1 arrm=%lu cc=%lu %s\r\n",
+                 ( unsigned long ) lptim_arrm_count,
+                 ( unsigned long ) lptim_cc_count,
+                 ( ( lptim_arrm_count >= 3UL ) &&
+                   ( lptim_arrm_count <= 7UL ) &&
+                   ( lptim_cc_count >= 3UL ) ) ?
+                     "LPTIM PASS" : "LPTIM FAIL" );
+}
+
+static void test_wwdg( void )
+{
+    TickType_t start;
+
+    vectors[ 16 + 19 ] = ( uint32_t ) & WWDG_IRQHandler;
+
+    wwdg_ewi_seen = 0UL;
+    WWDG_CFR = 0x27FUL;               /* EWI on, full window: refresh always
+                                       * legal (WDGA can never be cleared) */
+    /* 24 MHz / 4096 = 5859 Hz: 0x7F down to early-wakeup at 0x40 is
+     * 63 counts ~ 11 ms. */
+    WWDG_CR = WWDG_CR_WDGA | 0x7FUL;
+    NVIC_ICER( 19 / 32 ) = 1UL << ( 19 % 32 );
+    NVIC_ISER( 19 / 32 ) = 1UL << ( 19 % 32 );
+
+    start = xTaskGetTickCount();
+    while( wwdg_ewi_seen == 0UL )
+    {
+        if( ( xTaskGetTickCount() - start ) > pdMS_TO_TICKS( 250 ) )
+        {
+            uart_printf( "WWDG EWI TIMEOUT %s\r\n", "WWDG FAIL" );
+            WWDG_CR = WWDG_CR_WDGA | 0x7FUL;
+            return;
+        }
+    }
+    /* WDGA is set-once: refresh to the window top instead of "stop";
+     * the keepalive loop below must keep refreshing every cycle. */
+    WWDG_CR = WWDG_CR_WDGA | 0x7FUL;
+    uart_printf( "WWDG EWI after %lums WWDG PASS\r\n",
+                 ( unsigned long ) ( xTaskGetTickCount() - start ) );
+}
+
+static void test_iwdg( void )
+{
+    /* IWDG cannot be stopped once started: boot 1 arms a ~130 ms timeout
+     * and deliberately lets it bite; boot 2 (post-reset) proves the reset
+     * happened, arms a long 32 s timeout and refreshes forever. */
+    if( *IWDG_MAGIC_ADDR == IWDG_MAGIC )
+    {
+        if( ( IWDG_SR & IWDG_SR_ONF ) != 0UL )
+        {
+            uart_printf( "IWDG survived reset IWDG RESET PASS\r\n" );
+        }
+        else
+        {
+            uart_printf( "IWDG magic set but not running IWDG RESET FAIL\r\n" );
+        }
+        /* long timeout already armed and feeding at task entry */
+        return;
+    }
+
+    *IWDG_MAGIC_ADDR = IWDG_MAGIC;
+    IWDG_KR = IWDG_KEY_UNLOCK;
+    IWDG_PR = 4UL;                    /* /64 -> 500 Hz */
+    IWDG_RLR = 64UL;                  /* ~130 ms */
+    IWDG_KR = IWDG_KEY_RELOAD;
+    IWDG_KR = IWDG_KEY_START;
+    uart_printf( "IWDG armed ~130ms, waiting for reset "
+                 "SR=%08lx IWDG ONF %s\r\n",
+                 ( unsigned long ) IWDG_SR,
+                 ( ( IWDG_SR & IWDG_SR_ONF ) != 0UL ) ? "PASS" : "FAIL" );
+
+    for( ; ; )
+    {
+        WWDG_CR = WWDG_CR_WDGA | 0x7FUL; /* WWDG outlives this wait: feed it */
+        vTaskDelay( pdMS_TO_TICKS( 50 ) ); /* no IWDG refresh: it bites */
+    }
+}
+
 void vN6Tests( void * pvParameters )
 {
     ( void ) pvParameters;
+
+    if( *IWDG_MAGIC_ADDR == IWDG_MAGIC )
+    {
+        /* boot 2: the IWDG survived the reset and its short timeout is
+         * still counting: extend to 32 s and keep feeding from here on. */
+        IWDG_KR = IWDG_KEY_UNLOCK;
+        IWDG_PR = 7UL;                /* /256 */
+        IWDG_RLR = 4095UL;            /* 32000/256 -> 125 Hz, ~32 s */
+        IWDG_KR = IWDG_KEY_RELOAD;
+        iwdg_keepalive = 1UL;
+    }
 
     vTaskDelay( pdMS_TO_TICKS( 100 ) );
     uart_printf( "N6TEST begin\r\n" );
@@ -337,10 +654,19 @@ void vN6Tests( void * pvParameters )
     test_rcc();
     test_pwr();
     test_usb();
+    test_tim();
+    test_lptim();
+    test_wwdg();
+    test_iwdg();
     uart_printf( "N6TEST end\r\n" );
 
     for( ; ; )
     {
-        vTaskDelay( pdMS_TO_TICKS( 1000 ) );
+        if( iwdg_keepalive != 0UL )
+        {
+            IWDG_KR = IWDG_KEY_RELOAD;
+        }
+        WWDG_CR = WWDG_CR_WDGA | 0x7FUL;   /* ~126 ms WWDG cycle at /1 */
+        vTaskDelay( pdMS_TO_TICKS( 50 ) );
     }
 }
