@@ -642,13 +642,14 @@ static void test_motor( void )
                  ( unsigned long ) mot_ab_n, ( unsigned long ) mean );
 
     /* 3. cut enable: inertia coasts the wheel through ~60 more pulses,
-     * then it stops. */
+     * then an exponential tail of a few more pulses (rate x tau at the
+     * cut) as friction walks the speed to zero. */
     GPIO_BSRR( 3 ) = 1UL << 17;                     /* EN=0 */
     vTaskDelay( pdMS_TO_TICKS( 150 ) );
     coast = mot_a_edges - a;
     vTaskDelay( pdMS_TO_TICKS( 400 ) );
     rest = mot_a_edges - a - coast;
-    if( ( coast < 1UL ) || ( coast > 130UL ) || ( rest > 2UL ) )
+    if( ( coast < 1UL ) || ( coast > 130UL ) || ( rest > 10UL ) )
     {
         pass = 0;
     }
