@@ -31,9 +31,11 @@ int main(void) {
   xTaskCreate(led_blinking_task, "blinky", BLINKY_STACK_SIZE, NULL, 1, NULL);
   xTaskCreate(usb_device_task, "usbd", USBD_STACK_SIZE, NULL, configMAX_PRIORITIES - 1, NULL);
   xTaskCreate(cdc_task, "cdc", CDC_STACK_SIZE, NULL, configMAX_PRIORITIES - 2, NULL);
+#ifndef APP_NO_HOST
   /* USB2 host demo: polls the dwc2 model, so it must never be starved by the
    * device tasks it yields to; priority 2 keeps it above blinky only. */
   xTaskCreate(usb_host_task, "usbhost", USBH_STACK_SIZE, NULL, 2, NULL);
+#endif
 
   vTaskStartScheduler();
 
@@ -85,7 +87,6 @@ static void cdc_task(void *param) {
     }
 
     tud_cdc_write_flush();
-
     vTaskDelay(1);
   }
 }

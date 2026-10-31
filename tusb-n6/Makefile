@@ -24,6 +24,12 @@ DEFINES  := -DSTM32N657xx \
             -DCFG_TUSB_DEBUG=$(TUSB_DEBUG) \
             -DNDEBUG
 
+TARGET   := tusb-n6.elf
+ifeq ($(DEVICE_ONLY),1)
+DEFINES  += -DAPP_NO_HOST
+TARGET   := tusb-cdc.elf
+endif
+
 INCLUDES := -I. -I$(KERNEL)/include -I$(PORT) -I$(TINYUSB)/src \
             -I$(HALDRV)/Inc -I$(CMSISDEV) -I$(CMSISCORE)
 
@@ -34,11 +40,10 @@ CFLAGS   := $(CPUFLAGS) -Og -g3 -Wall -Wextra -ffunction-sections -fdata-section
 ASFLAGS  := $(CPUFLAGS) -g
 
 LDSCRIPT := tusb-n6.ld
-TARGET   := tusb-n6.elf
 LDFLAGS  := $(CPUFLAGS) -T $(LDSCRIPT) -nostartfiles -Wl,--gc-sections \
             -Wl,-Map=$(TARGET:.elf=.map) --specs=nosys.specs
 
-OBJDIR := build
+OBJDIR := build/$(TARGET:.elf=)
 
 # Vendor code warns loudly about its own style; keep our files strict.
 VENDORWARN := -Wno-cast-align -Wno-unused-parameter
