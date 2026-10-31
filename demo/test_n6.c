@@ -72,7 +72,7 @@ extern void uart_printf( const char * fmt, ... );
 #define RCC_SR              ( *( ( volatile uint32_t * ) ( RCC_BASE + 0x04 ) ) )
 #define RCC_PLL1CFGR1       ( *( ( volatile uint32_t * ) ( RCC_BASE + 0x80 ) ) )
 #define RCC_CIFR            ( *( ( volatile uint32_t * ) ( RCC_BASE + 0x128 ) ) )
-#define RCC_RDY_MASK        0x0BF3UL
+#define RCC_RDY_MASK        0x0F1FUL
 
 /* USB1 OTG HS (Synopsys DWC2) secure alias + PHYC. */
 #define USB1_BASE           0x58040000UL
@@ -681,6 +681,200 @@ static void test_motor( void )
     NVIC_ICER( 117 / 32 ) = 1UL << ( 117 % 32 );
 }
 
+/* ADC1/ADC2 (QEMU stm32n6-adc): secure aliases 0x50022000/0x50023000,
+ * common block (CSR/CCR/CDR) at ADC1+0x300, shared IRQ 46. Software
+ * launch (EXTEN=00, ADSTART), 12-bit right-aligned. Model codes:
+ * VREFINT 1502 (ADC1 ch17), VBAT/4 1023 (ADC2 ch16), VDDCORE 1117
+ * (ADC2 ch17), VREF+ 4095 (ch19), motor current sense on ch0 of
+ * both instances. */
+#define ADC1_BASE_S       0x50022000UL
+#define ADC2_BASE_S       0x50023000UL
+#define ADC_REG( b, o )   ( *( ( volatile uint32_t * ) ( ( b ) + ( o ) ) ) )
+#define ADC_CR_ADCAL      ( 1UL << 31 )
+#define ADC_CR_ADEN       ( 1UL << 0 )
+#define ADC_ISR_ADRDY     ( 1UL << 0 )
+#define ADC_CR_ADSTART    ( 1UL << 2 )
+#define ADC_ISR_EOC       ( 1UL << 2 )
+#define ADC_CCR_VREFEN    ( 1UL << 22 )
+#define ADC_CCR_VBATEN    ( 1UL << 24 )
+
+static volatile uint32_t adc_eoc_irqs;
+
+void ADC1_2_IRQHandler( void )
+{
+    /* Count entries: the pending latch survives a DR-read race that
+     * may already have cleared EOC by the time the handler runs. */
+    adc_eoc_irqs++;
+    ADC_REG( ADC1_BASE_S, 0x00 ) = ADC_REG( ADC1_BASE_S, 0x00 );   /* W1C */
+}
+
+static int adc_setup( uint32_t base )
+{
+    uint32_t guard = 100000UL;
+
+    ADC_REG( base, 0x08 ) = 0UL;                    /* leave deep power-down */
+    ADC_REG( base, 0x08 ) = ADC_CR_ADEN;
+    guard = 100000UL;
+    while( ( ADC_REG( base, 0x00 ) & ADC_ISR_ADRDY ) == 0UL && --guard != 0UL )
+    {
+    }
+    if( guard == 0UL )
+    {
+        uart_printf( "ADC HANG aden %08lx\r\n", ( unsigned long ) base );
+        return 0;
+    }
+    /* RM0486 32.4.8: calibration mode entered with ADEN=1, held, and
+     * CALFACT only writable inside it */
+    ADC_REG( base, 0x08 ) = ADC_CR_ADCAL;
+    if( ( ADC_REG( base, 0x08 ) & ADC_CR_ADCAL ) == 0UL )
+    {
+        uart_printf( "ADC HANG adcal %08lx\r\n", ( unsigned long ) base );
+        return 0;
+    }
+    ADC_REG( base, 0x0C4 ) = 0x123UL;
+    if( ( ADC_REG( base, 0x0C4 ) & 0x1FFUL ) != 0x123UL )
+    {
+        uart_printf( "ADC CALFACT rejected %08lx\r\n",
+                     ( unsigned long ) base );
+        return 0;
+    }
+    ADC_REG( base, 0x08 ) = 0UL;                    /* exit calibration mode */
+    /* software launch (EXTEN=00: ADSTART converts), 12-bit,
+     * PCSEL analog switch ch0 */
+    ADC_REG( base, 0x0C ) = 0UL;
+    ADC_REG( base, 0x1C ) = 1UL << 0;
+    return 1;
+}
+
+static uint32_t adc_convert( uint32_t base, uint32_t chan )
+{
+    uint32_t guard = 100000UL;
+
+    /* N6 SQR1: L in [3:0] (L=0: one rank), SQ1 in [10:6] */
+    ADC_REG( base, 0x30 ) = ( chan & 0x1FUL ) << 6;
+    ADC_REG( base, 0x08 ) = ADC_CR_ADSTART;
+    while( ( ADC_REG( base, 0x00 ) & ADC_ISR_EOC ) == 0UL && --guard != 0UL )
+    {
+    }
+    if( guard == 0UL )
+    {
+        uart_printf( "ADC HANG conv %08lx ch=%lu\r\n",
+                     ( unsigned long ) base, ( unsigned long ) chan );
+        return 0xFFFFFFFFUL;
+    }
+    return ADC_REG( base, 0x40 ) & 0xFFFFUL;        /* DR read clears EOC */
+}
+
+static void test_adc( void )
+{
+    int pass = 1;
+    uint32_t v;
+    int i;
+
+    if( adc_setup( ADC1_BASE_S ) == 0 || adc_setup( ADC2_BASE_S ) == 0 )
+    {
+        uart_printf( "ADC FAIL setup\r\n" );
+        return;
+    }
+    ADC_REG( ADC1_BASE_S, 0x308 ) = ADC_CCR_VREFEN | ADC_CCR_VBATEN;
+    ADC_REG( ADC2_BASE_S, 0xD0 ) = 1UL << 2;        /* VDDCORE channel */
+
+    /* test_motor leaves the gate lines driven: cut EN so the sense
+     * must relax to exactly zero. */
+    GPIO_BSRR( 3 ) = 1UL << 17;                     /* EN=0 */
+    for( i = 0; i < 2; i++ )
+    {
+        v = adc_convert( i == 0 ? ADC1_BASE_S : ADC2_BASE_S, 0UL );
+        if( v != 0UL )
+        {
+            pass = 0;
+        }
+    }
+
+    /* Internal reference codes, exact model values. */
+    {
+        static const uint32_t exp_tab[ 4 ][ 3 ] = {
+            { 17UL, 0UL, 1502UL },   /* ADC1 VREFINT */
+            { 19UL, 0UL, 4095UL },   /* VREF+ */
+            { 16UL, 1UL, 1023UL },   /* ADC2 VBAT/4 */
+            { 17UL, 1UL, 1117UL },   /* ADC2 VDDCORE */
+        };
+
+        for( i = 0; i < 4; i++ )
+        {
+            v = adc_convert( exp_tab[ i ][ 1 ] ? ADC2_BASE_S
+                                               : ADC1_BASE_S,
+                             exp_tab[ i ][ 0 ] );
+            if( v != exp_tab[ i ][ 2 ] )
+            {
+                pass = 0;
+                uart_printf( "ADC int ch=%lu inst=%lu v=%lu\r\n",
+                             ( unsigned long ) exp_tab[ i ][ 0 ],
+                             ( unsigned long ) exp_tab[ i ][ 1 ],
+                             ( unsigned long ) v );
+            }
+        }
+    }
+
+    /* EOC interrupt on the shared ADC1 & ADC2 line (IRQ 46). The
+     * handler W1Cs ISR, so wait on the entry count, not on EOC. */
+    vectors[ 16 + 46 ] = ( uint32_t ) & ADC1_2_IRQHandler;
+    adc_eoc_irqs = 0UL;
+    NVIC_ISER( 46 / 32 ) = 1UL << ( 46 % 32 );
+    ADC_REG( ADC1_BASE_S, 0x04 ) = ADC_ISR_EOC;     /* EOCIE */
+    ADC_REG( ADC1_BASE_S, 0x30 ) = 19UL << 6;      /* SQ1 = ch19 (VREFINT) */
+    ADC_REG( ADC1_BASE_S, 0x08 ) = ADC_CR_ADSTART;
+    {
+        uint32_t guard = 2000000UL;
+
+        while( ( adc_eoc_irqs == 0UL ) && --guard != 0UL )
+        {
+        }
+    }
+    if( ( adc_eoc_irqs != 1UL ) ||
+        ( ( ADC_REG( ADC1_BASE_S, 0x40 ) & 0xFFFFUL ) != 4095UL ) )
+    {
+        pass = 0;
+        uart_printf( "ADC irq=%lu\r\n", ( unsigned long ) adc_eoc_irqs );
+    }
+    ADC_REG( ADC1_BASE_S, 0x04 ) = 0UL;
+    NVIC_ICER( 46 / 32 ) = 1UL << ( 46 % 32 );
+
+    /* Let the rotor coast to rest (tau = 50 ms, > 10 tau) so the
+     * start below really is a stalled full-duty acceleration. */
+    vTaskDelay( pdMS_TO_TICKS( 600 ) );
+    /* Full-duty drive (CCR2 = ARR: output stuck active in PWM1): the
+     * slip term saturates the sense during start-up, then no-load
+     * running sits at the ~5 % friction floor. */
+    TIM2_CCR2 = 999UL;
+    TIM2_CR1 = TIM_CR1_CEN | TIM_CR1_ARPE;
+    GPIO_BSRR( 3 ) = ( 1UL << 0 ) | ( 1UL << 1 );   /* DIR=1, EN=1 */
+    v = adc_convert( ADC1_BASE_S, 0UL );
+    if( v < 3000UL )
+    {
+        pass = 0;
+    }
+    uart_printf( "ADC start code=%lu\r\n", ( unsigned long ) v );
+    vTaskDelay( pdMS_TO_TICKS( 300 ) );
+    v = adc_convert( ADC1_BASE_S, 0UL );
+    if( ( v < 150UL ) || ( v > 350UL ) )
+    {
+        pass = 0;
+    }
+    uart_printf( "ADC run code=%lu\r\n", ( unsigned long ) v );
+
+    /* Coast: sense returns to exactly zero. */
+    GPIO_BSRR( 3 ) = 1UL << 17;                     /* EN=0 */
+    TIM2_CR1 = 0UL;
+    v = adc_convert( ADC2_BASE_S, 0UL );
+    if( v != 0UL )
+    {
+        pass = 0;
+    }
+    uart_printf( "ADC stop code=%lu %s\r\n", ( unsigned long ) v,
+                 pass ? "ADC PASS" : "ADC FAIL" );
+}
+
 static void test_lptim( void )
 {
     TickType_t start;
@@ -821,6 +1015,7 @@ void vN6Tests( void * pvParameters )
     test_usb();
     test_tim();
     test_motor();
+    test_adc();
     test_lptim();
     test_wwdg();
     test_iwdg();
