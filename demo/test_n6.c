@@ -116,6 +116,27 @@ extern void uart_printf( const char * fmt, ... );
 #define TIM_CCMR1_OC1M_PWM1 ( 6UL << 4 )
 #define TIM_CCER_CC1E       ( 1UL << 0 )
 
+#define TIM3_BASE           0x50000400UL
+#define TIM3_REG( o )       ( *( ( volatile uint32_t * ) ( TIM3_BASE + ( o ) ) ) )
+#define TIM3_CR1            TIM3_REG( 0x00 )
+#define TIM3_DIER           TIM3_REG( 0x0C )
+#define TIM3_SR             TIM3_REG( 0x10 )
+#define TIM3_EGR            TIM3_REG( 0x14 )
+#define TIM3_CCMR1          TIM3_REG( 0x18 )
+#define TIM3_CCER           TIM3_REG( 0x20 )
+#define TIM3_PSC            TIM3_REG( 0x28 )
+#define TIM3_ARR            TIM3_REG( 0x2C )
+#define TIM3_CCR1           TIM3_REG( 0x34 )
+#define TIM3_CCR2           TIM3_REG( 0x38 )
+#define TIM2_CCR2           TIM2_REG( 0x38 )
+#define TIM_DIER_CC2IE      ( 1UL << 2 )
+#define TIM_SR_CC2IF        ( 1UL << 2 )
+#define TIM_CCMR1_OC2M_PWM1 ( 6UL << 12 )
+#define TIM_CCMR1_OC2PE     ( 1UL << 11 )
+#define TIM_CCMR1_CC1S_TI1  ( 1UL << 0 )   /* CH1 captures TI1 */
+#define TIM_CCMR1_CC2S_TI2  ( 2UL << 8 )   /* CH2 captures TI2 */
+#define TIM_CCER_CC2E       ( 1UL << 4 )
+
 #define LPTIM1_BASE         0x50002400UL
 #define LPTIM_REG( o )      ( *( ( volatile uint32_t * ) ( LPTIM1_BASE + ( o ) ) ) )
 #define LPTIM_ISR           LPTIM_REG( 0x00 )
@@ -186,6 +207,38 @@ void TIM2_IRQHandler( void )
         tim_cc_count++;
     }
     TIM2_SR = ~( sr & ( TIM_SR_UIF | TIM_SR_CC1IF ) ); /* write-0-to-clear */
+}
+
+/* Virtual motor tach: TIM3 CH1 = wheel channel A (TI1), CH2 = channel B
+ * (TI2), both rising-edge capture at 1 kHz tick. Each A pulse latches
+ * its timestamp; the CCR2-minus-last-CCR1 delta tells direction. */
+static volatile uint32_t mot_a_edges;
+static volatile uint32_t mot_b_edges;
+static volatile uint32_t mot_ab_sum;
+static volatile uint32_t mot_ab_n;
+static volatile uint32_t mot_last_a;
+
+void TIM3_IRQHandler( void )
+{
+    uint32_t sr = TIM3_SR;
+
+    if( ( sr & TIM_SR_CC1IF ) != 0UL )
+    {
+        mot_last_a = TIM3_CCR1;
+        mot_a_edges++;
+    }
+    if( ( sr & TIM_SR_CC2IF ) != 0UL )
+    {
+        int32_t d = ( int32_t ) ( TIM3_CCR2 - mot_last_a );
+
+        if( ( d > 0 ) && ( d < 84 ) )
+        {
+            mot_ab_sum += ( uint32_t ) d;
+            mot_ab_n++;
+        }
+        mot_b_edges++;
+    }
+    TIM3_SR = ~( sr & ( TIM_SR_CC1IF | TIM_SR_CC2IF ) ); /* write-0-to-clear */
 }
 
 void LPTIM1_IRQHandler( void )
@@ -516,6 +569,118 @@ static void test_tim( void )
     }
 }
 
+/* Plant model (QEMU -machine motor=): 12 V, 1000 rpm/V, tau 50 ms,
+ * 12-slot wheel. TIM2 CH2 PWM 1 kHz 50% + PD0 direction + PD1 enable
+ * ⇒ 6000 rpm ⇒ 1200 A-pulses/s; B lags A by one quarter-slot forward,
+ * leads by three backward. TIM3 ticks 100 kHz, so a forward A→B delta
+ * is ~21 ticks (83 per slot), reverse ~63. */
+static void test_motor( void )
+{
+    uint32_t a, coast, rest, mean;
+    int pass = 1;
+
+    vectors[ 16 + 117 ] = ( uint32_t ) & TIM3_IRQHandler;
+
+    /* PD0 = direction, PD1 = driver enable, push-pull outputs. */
+    GPIO_MODER( 3 ) = ( GPIO_MODER( 3 ) & ~0xFUL ) | 0x5UL;
+    GPIO_BSRR( 3 ) = ( 1UL << 0 ) | ( 1UL << 17 );  /* DIR=1, EN=0 */
+
+    /* TIM2 CH2: 1 kHz PWM1 at 50 %, no interrupt anywhere: the tach
+     * feed must toggle the pad purely from the timer output. */
+    TIM2_CR1 = 0UL;
+    TIM2_DIER = 0UL;
+    TIM2_PSC = 23UL;
+    TIM2_ARR = 999UL;
+    TIM2_CCR2 = 499UL;
+    TIM2_CCMR1 = TIM_CCMR1_OC2M_PWM1 | TIM_CCMR1_OC2PE;
+    TIM2_CCER = TIM_CCER_CC2E;
+    TIM2_EGR = TIM_EGR_UG;
+    TIM2_SR = 0UL;
+
+    /* TIM3: 100 kHz capture timebase, A on CH1/TI1, B on CH2/TI2. */
+    TIM3_CR1 = 0UL;
+    TIM3_DIER = 0UL;
+    TIM3_SR = 0UL;
+    TIM3_PSC = 239UL;
+    TIM3_ARR = 0xFFFFUL;
+    TIM3_CCMR1 = TIM_CCMR1_CC1S_TI1 | TIM_CCMR1_CC2S_TI2;
+    TIM3_CCER = TIM_CCER_CC1E | TIM_CCER_CC2E;
+    TIM3_EGR = TIM_EGR_UG;
+    TIM3_SR = 0UL;
+    mot_a_edges = 0UL;
+    mot_b_edges = 0UL;
+    mot_ab_sum = 0UL;
+    mot_ab_n = 0UL;
+    NVIC_ICER( 117 / 32 ) = 1UL << ( 117 % 32 );
+    NVIC_ISER( 117 / 32 ) = 1UL << ( 117 % 32 );
+    TIM3_DIER = TIM_DIER_CC1IE | TIM_DIER_CC2IE;
+    TIM3_CR1 = TIM_CR1_CEN;
+    TIM2_CR1 = TIM_CR1_CEN | TIM_CR1_ARPE;
+
+    /* 1. disabled driver: PWM runs, wheel must not turn. */
+    vTaskDelay( pdMS_TO_TICKS( 100 ) );
+    if( mot_a_edges != 0UL )
+    {
+        pass = 0;
+    }
+
+    /* 2. run forward: tau 50 ms, count the settled last 100 ms. */
+    GPIO_BSRR( 3 ) = 1UL << 1;                      /* EN=1 */
+    vTaskDelay( pdMS_TO_TICKS( 150 ) );
+    mot_ab_sum = 0UL;
+    mot_ab_n = 0UL;
+    vTaskDelay( pdMS_TO_TICKS( 100 ) );
+    a = mot_a_edges;
+    mean = ( mot_ab_n != 0UL ) ? ( mot_ab_sum / mot_ab_n ) : 0UL;
+    if( ( a < 120UL ) || ( a > 420UL ) || ( mot_ab_n < 10UL ) ||
+        ( mean < 15UL ) || ( mean > 30UL ) )
+    {
+        pass = 0;
+    }
+    uart_printf( "MOTOR fwd a=%lu b=%lu ab=%lu mean=%lu\r\n",
+                 ( unsigned long ) a, ( unsigned long ) mot_b_edges,
+                 ( unsigned long ) mot_ab_n, ( unsigned long ) mean );
+
+    /* 3. cut enable: inertia coasts the wheel through ~60 more pulses,
+     * then it stops. */
+    GPIO_BSRR( 3 ) = 1UL << 17;                     /* EN=0 */
+    vTaskDelay( pdMS_TO_TICKS( 150 ) );
+    coast = mot_a_edges - a;
+    vTaskDelay( pdMS_TO_TICKS( 400 ) );
+    rest = mot_a_edges - a - coast;
+    if( ( coast < 1UL ) || ( coast > 130UL ) || ( rest > 2UL ) )
+    {
+        pass = 0;
+    }
+    uart_printf( "MOTOR coast=%lu rest=%lu\r\n", ( unsigned long ) coast,
+                 ( unsigned long ) rest );
+
+    /* 4. reverse: same pin drive, B now trails by three quarter-slots.
+     * Direction only flips after the wheel brakes through zero. */
+    mot_ab_sum = 0UL;
+    mot_ab_n = 0UL;
+    GPIO_BSRR( 3 ) = ( 1UL << 16 ) | ( 1UL << 1 );  /* DIR=0, EN=1 */
+    vTaskDelay( pdMS_TO_TICKS( 150 ) );
+    mot_ab_sum = 0UL;
+    mot_ab_n = 0UL;
+    vTaskDelay( pdMS_TO_TICKS( 100 ) );
+    a = mot_a_edges - a - coast - rest;
+    mean = ( mot_ab_n != 0UL ) ? ( mot_ab_sum / mot_ab_n ) : 0UL;
+    if( ( a < 80UL ) || ( a > 350UL ) || ( mot_ab_n < 10UL ) ||
+        ( mean < 45UL ) || ( mean > 80UL ) )
+    {
+        pass = 0;
+    }
+    uart_printf( "MOTOR rev a=%lu mean=%lu %s\r\n", ( unsigned long ) a,
+                 ( unsigned long ) mean,
+                 pass ? "MOTOR PASS" : "MOTOR FAIL" );
+
+    TIM2_CR1 = 0UL;
+    TIM3_CR1 = 0UL;
+    TIM3_DIER = 0UL;
+    NVIC_ICER( 117 / 32 ) = 1UL << ( 117 % 32 );
+}
+
 static void test_lptim( void )
 {
     TickType_t start;
@@ -655,6 +820,7 @@ void vN6Tests( void * pvParameters )
     test_pwr();
     test_usb();
     test_tim();
+    test_motor();
     test_lptim();
     test_wwdg();
     test_iwdg();
