@@ -999,8 +999,12 @@ static void test_iwdg( void )
 
     for( ; ; )
     {
-        WWDG_CR = WWDG_CR_WDGA | 0x7FUL; /* WWDG outlives this wait: feed it */
-        vTaskDelay( pdMS_TO_TICKS( 50 ) ); /* no IWDG refresh: it bites */
+        /* WWDG outlives this wait: feed at 5 ms (window is ~11 ms at
+         * 24 MHz / 4096). A 50 ms feed made the WWDG underflow first,
+         * so the "IWDG reset" was actually a WWDG reset and the IWDG
+         * timeout never fired. */
+        WWDG_CR = WWDG_CR_WDGA | 0x7FUL;
+        vTaskDelay( pdMS_TO_TICKS( 5 ) ); /* no IWDG refresh: it bites */
     }
 }
 
