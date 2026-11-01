@@ -539,7 +539,11 @@ static void test_tim( void )
 
     /* PWM out: 40 Hz 50% duty on PA0 (machine pwm="A0:TIM2:1"); the
      * AF-mode IDR mirrors the pad, so 10 ms sampling must see both
-     * half-periods of the 25 ms square wave. */
+     * half-periods of the 25 ms square wave. DIER is cleared on
+     * purpose: a routed channel must toggle its pad with no CCxIE/UIE
+     * armed (machine live-output path). */
+    TIM2_DIER = 0UL;
+    NVIC_ICER( 116 / 32 ) = 1UL << ( 116 % 32 );
     TIM2_PSC = 23UL;
     TIM2_ARR = 24999UL;
     TIM2_CCR1 = 12499UL;
@@ -682,14 +686,16 @@ static void test_motor( void )
     NVIC_ICER( 117 / 32 ) = 1UL << ( 117 % 32 );
 }
 
-/* ADC1/ADC2 (QEMU stm32n6-adc): secure aliases 0x50022000/0x50023000,
- * common block (CSR/CCR/CDR) at ADC1+0x300, shared IRQ 46. Software
+/* ADC1/ADC2 (QEMU stm32n6-adc): hardware bases 0x40022000 / 0x40022100,
+ * secure aliases 0x50022000 / 0x50022100, ADC12_COMMON 0x40022300
+ * (secure 0x50022300) carries CSR/CCR/CDR, shared IRQ 46. Software
  * launch (EXTEN=00, ADSTART), 12-bit right-aligned. Model codes:
  * VREFINT 1502 (ADC1 ch17), VBAT/4 1023 (ADC2 ch16), VDDCORE 1117
  * (ADC2 ch17), VREF+ 4095 (ch19), motor current sense on ch0 of
  * both instances. */
 #define ADC1_BASE_S       0x50022000UL
-#define ADC2_BASE_S       0x50023000UL
+#define ADC2_BASE_S       0x50022100UL
+#define ADC12_COMMON_S    0x50022300UL
 #define ADC_REG( b, o )   ( *( ( volatile uint32_t * ) ( ( b ) + ( o ) ) ) )
 #define ADC_CR_ADCAL      ( 1UL << 31 )
 #define ADC_CR_ADEN       ( 1UL << 0 )
@@ -777,7 +783,16 @@ static void test_adc( void )
         uart_printf( "ADC FAIL setup\r\n" );
         return;
     }
-    ADC_REG( ADC1_BASE_S, 0x308 ) = ADC_CCR_VREFEN | ADC_CCR_VBATEN;
+    ADC_REG( ADC12_COMMON_S, 0x08 ) = ADC_CCR_VREFEN | ADC_CCR_VBATEN;
+    /* hardware mapping guard: ADC12_COMMON CSR must mirror ADC1 ISR
+     * (bit0 ADRDY is set by adc_setup) and ADC2 must respond at its
+     * real 0x50022100 alias, not in ADC1's window */
+    if( ( ADC_REG( ADC12_COMMON_S, 0x00 ) & 1UL ) != 1UL ||
+        ( ADC_REG( ADC2_BASE_S, 0x00 ) & ADC_ISR_ADRDY ) == 0UL )
+    {
+        uart_printf( "ADC MAP FAIL\r\n" );
+        return;
+    }
     ADC_REG( ADC2_BASE_S, 0xD0 ) = 1UL << 2;        /* VDDCORE channel */
 
     /* test_motor leaves the gate lines driven: cut EN so the sense
