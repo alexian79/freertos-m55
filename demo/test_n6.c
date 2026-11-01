@@ -1043,7 +1043,11 @@ void vN6Tests( void * pvParameters )
         {
             IWDG_KR = IWDG_KEY_RELOAD;
         }
-        WWDG_CR = WWDG_CR_WDGA | 0x7FUL;   /* ~126 ms WWDG cycle at /1 */
-        vTaskDelay( pdMS_TO_TICKS( 50 ) );
+        /* Model WWDG time base 24 MHz / 4096 = 5859 Hz: the 0x7F..0x40
+         * window is ~11 ms, so feed at 5 ms (~2x margin). The previous
+         * 50 ms period missed the window on every cycle, resetting the
+         * board in a loop right after "N6TEST end". */
+        WWDG_CR = WWDG_CR_WDGA | 0x7FUL;
+        vTaskDelay( pdMS_TO_TICKS( 5 ) );
     }
 }
