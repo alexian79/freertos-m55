@@ -17,7 +17,7 @@ ifeq ($(N6),1)
 LDSCRIPT   := freertos.ld.n6
 TARGET     := demo-n6.elf
 EXTRA      := -DN6_TARGET
-N6_SRCS    := test_n6.c
+N6_SRCS    := test_n6.c test_n6_periph.c
 endif
 CFLAGS   += $(EXTRA)
 

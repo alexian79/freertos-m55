@@ -13,6 +13,10 @@
 
 extern void uart_printf( const char * fmt, ... );
 
+/* test_n6_periph.c: EXTI/SYSCFG/SPI1/I2C1/RTC/TAMP/CRC/RNG/DTS/VREFBUF/
+ * FDCAN1/SDMMC1/DLYB1 register-level battery. */
+extern void vN6PeriphTests( void );
+
 #define GPIO_BASE( p )      ( 0x56020000UL + ( p ) * 0x400UL )
 #define GPIO_MODER( p )     ( *( ( volatile uint32_t * ) ( GPIO_BASE( p ) + 0x00 ) ) )
 #define GPIO_IDR( p )       ( *( ( volatile uint32_t * ) ( GPIO_BASE( p ) + 0x10 ) ) )
@@ -1036,6 +1040,7 @@ void vN6Tests( void * pvParameters )
     test_tim();
     test_motor();
     test_adc();
+    vN6PeriphTests();
     test_lptim();
     test_wwdg();
     test_iwdg();
