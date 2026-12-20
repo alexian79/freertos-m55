@@ -172,7 +172,7 @@ static void p_spi1( void )
 #define I2C_ISR_TCR         ( 1UL << 7 )
 #define I2C_ISR_ERRORS      ( 0x3F00UL )    /* BERR ARLO OVR PECERR TIMEOUT ALERT */
 #define I2C_ISR_BUSY        ( 1UL << 15 )
-#define I2C_TIMING_TEST     0x42020912UL
+#define I2C_TIMING_TEST     0x40020912UL
 
 static void p_i2c1( void )
 {
@@ -395,9 +395,10 @@ static uint32_t p_crc32_ref( const uint32_t * data,
     {
         for( b = 0; b < 32UL; b++ )
         {
-            uint32_t out = ( crc >> 31 ) & 1UL;
+            uint32_t bit = ( data[ i ] >> ( 31UL - b ) ) & 1UL;
+            uint32_t out = ( ( crc >> 31 ) & 1UL ) ^ bit;
 
-            crc = ( crc << 1 ) | ( ( data[ i ] >> ( 31UL - b ) ) & 1UL );
+            crc = crc << 1;
 
             if( out != 0UL )
             {
@@ -490,6 +491,7 @@ static void p_rng( void )
 /* conversion is started, so nothing may be busy or flagged.           */
 /* ------------------------------------------------------------------ */
 #define DTS_S                0x5600A000UL
+#define DTS_PVTREG_LOCKR     0x010UL
 #define DTS_PVTLOCK_SR       0x014UL
 #define DTS_PVTTMR_SR        0x024UL
 #define DTS_TS_MR            0x054UL
@@ -525,6 +527,20 @@ static void p_dts( void )
     ( void ) P_REG( DTS_S + DTS_TS0 + DTS_TSSDIFDATAR );
     p_chk( "dts ts0 no fault", ( P_REG( DTS_S + DTS_TS0 + DTS_TS_ISR ) & DTS_TS_FAULT ) == 0UL );
     p_chk( "dts tmr still idle", ( P_REG( DTS_S + DTS_PVTTMR_SR ) & DTS_TMR_BUSY ) == 0UL );
+
+    /* Software lock is sticky, blocks writes at offsets >= 0x040, and
+     * accepts the 0x1ACCE551 unlock key. */
+    P_REG( DTS_S + DTS_TS_MR ) = 0UL;
+    P_REG( DTS_S + DTS_PVTREG_LOCKR ) = 1UL;
+    p_chk( "dts lock set", P_REG( DTS_S + DTS_PVTLOCK_SR ) == 1UL );
+    P_REG( DTS_S + DTS_TS_MR ) = 1UL;
+    p_chk( "dts locked write ignored", P_REG( DTS_S + DTS_TS_MR ) == 0UL );
+    P_REG( DTS_S + DTS_PVTREG_LOCKR ) = 0x1ACCE551UL;
+    p_chk( "dts lock released", P_REG( DTS_S + DTS_PVTLOCK_SR ) == 0UL );
+    P_REG( DTS_S + DTS_TS_MR ) = 1UL;
+    p_chk( "dts unlocked write accepted",
+           ( P_REG( DTS_S + DTS_TS_MR ) & 1UL ) != 0UL );
+    P_REG( DTS_S + DTS_TS_MR ) = 0UL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -548,8 +564,16 @@ static void p_vrefbuf( void )
     p_chk( "vrefbuf vrr ready", p_wait( VREFBUF_S + VREFBUF_CSR, VREFBUF_CSR_VRR,
                                         VREFBUF_CSR_VRR, 10000UL ) );
 
-    P_REG( VREFBUF_S + VREFBUF_CSR ) = VREFBUF_CSR_HIZ;    /* back to hi-Z */
-    p_chk( "vrefbuf hiz restored", ( P_REG( VREFBUF_S + VREFBUF_CSR ) & VREFBUF_CSR_ENVR ) == 0UL );
+    P_REG( VREFBUF_S + VREFBUF_CSR ) = VREFBUF_CSR_HIZ;    /* hold mode */
+    p_chk( "vrefbuf hiz restored",
+           ( P_REG( VREFBUF_S + VREFBUF_CSR ) & VREFBUF_CSR_ENVR ) == 0UL &&
+           ( P_REG( VREFBUF_S + VREFBUF_CSR ) & VREFBUF_CSR_VRR ) != 0UL );
+
+    P_REG( VREFBUF_S + VREFBUF_CSR ) = 0UL;               /* buffer off */
+    p_chk( "vrefbuf off clears vrr",
+           ( P_REG( VREFBUF_S + VREFBUF_CSR ) & VREFBUF_CSR_VRR ) == 0UL );
+
+    P_REG( VREFBUF_S + VREFBUF_CSR ) = VREFBUF_CSR_HIZ;
     P_REG( VREFBUF_S + VREFBUF_CCR ) = 0UL;
 }
 
@@ -569,6 +593,7 @@ static void p_vrefbuf( void )
 #define F_TXESC             0xC8UL
 #define F_TXBAR             0xD0UL
 #define F_TXBTO             0xD8UL
+#define F_TXBTIE            0xE0UL
 #define F_TXEFC             0xF0UL
 #define F_CCCR_INIT         ( 1UL << 0 )
 #define F_CCCR_CCE          ( 1UL << 1 )
@@ -596,16 +621,21 @@ static void p_fdcan1( void )
     P_REG( FDCAN1_S + F_TXBC ) = F_TBSA | F_TXBC_TFQS( 1UL );
     P_REG( FDCAN1_S + F_TXESC ) = 0UL;
     P_REG( FDCAN1_S + F_TXEFC ) = F_TEFSA | ( 2UL << 16 );
+    P_REG( FDCAN1_S + F_TXBTIE ) = 1UL;               /* buffer 0 TC enable */
     P_REG( FDCAN1_S + F_IE ) = F_IR_TC | F_IR_TFE | F_IR_TEFN;
     P_REG( FDCAN1_S + F_CCCR ) = 0UL;                 /* start running */
 
+    p_chk( "fdcan txbc config",
+           ( P_REG( FDCAN1_S + F_TXBC ) & 0x7F3FFFFCUL ) ==
+           ( F_TBSA | F_TXBC_TFQS( 1UL ) ) );
     fqs = P_REG( FDCAN1_S + F_TXFQS );
-    p_chk( "fdcan txfqs config", ( fqs & ( ( 0x3FUL << 24 ) | 0xFFFCUL ) ) ==
-                                 ( F_TXBC_TFQS( 1UL ) | F_TBSA ) );
+    p_chk( "fdcan txfqs empty fifo",
+           ( fqs & 0x3FUL ) == 1UL && ( fqs & ( 1UL << 21 ) ) == 0UL );
 
-    /* Tx buffer element: DLC 8, standard frame, event-FIFO request. */
-    P_REG( FDCAN_RAM_S + F_TBSA + 0x00UL ) = 0x80008000UL;
-    P_REG( FDCAN_RAM_S + F_TBSA + 0x04UL ) = 0x00000123UL;
+    /* Tx buffer element: ESI=1, standard ID 0x123, DLC 8, event-FIFO
+     * request (word 0: ESI|ID, word 1: EFC|DLC, then two data words). */
+    P_REG( FDCAN_RAM_S + F_TBSA + 0x00UL ) = 0x80000000UL | ( 0x123UL << 18 );
+    P_REG( FDCAN_RAM_S + F_TBSA + 0x04UL ) = 0x00880000UL;
     P_REG( FDCAN_RAM_S + F_TBSA + 0x08UL ) = 0xDEADBEEFUL;
     P_REG( FDCAN_RAM_S + F_TBSA + 0x0CUl ) = 0x0BADF00DUL;
 
@@ -616,7 +646,8 @@ static void p_fdcan1( void )
     p_chk( "fdcan ram event fifo", ( P_REG( FDCAN_RAM_S + F_TEFSA ) & 0x80000000UL ) != 0UL );
 
     fqs = P_REG( FDCAN1_S + F_TXFQS );
-    p_chk( "fdcan tx fifo drained", ( fqs & 0x3FUL ) == 0UL );
+    p_chk( "fdcan tx fifo drained",
+           ( fqs & 0x3FUL ) == 1UL && ( fqs & ( 1UL << 21 ) ) == 0UL );
 
     p_chk( "fdcan ir tc", ( P_REG( FDCAN1_S + F_IR ) & F_IR_TC ) != 0UL );
     P_REG( FDCAN1_S + F_IR ) = 0xFFFFFFFFUL;          /* w1c every flag */
@@ -625,6 +656,7 @@ static void p_fdcan1( void )
     /* Back to the reset shape: config behind INIT, no interrupts. */
     P_REG( FDCAN1_S + F_CCCR ) = F_CCCR_INIT | F_CCCR_CCE;
     P_REG( FDCAN1_S + F_IE ) = 0UL;
+    P_REG( FDCAN1_S + F_TXBTIE ) = 0UL;
     P_REG( FDCAN1_S + F_TXBC ) = 0UL;
     P_REG( FDCAN1_S + F_TXESC ) = 0UL;
     P_REG( FDCAN1_S + F_TXEFC ) = 0UL;

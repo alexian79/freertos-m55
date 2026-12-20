@@ -51,6 +51,7 @@ extern void vN6PeriphTests( void );
 #define XSPI1_CR            ( *( ( volatile uint32_t * ) ( XSPI1_BASE + 0x00 ) ) )
 #define XSPI1_SR            ( *( ( volatile uint32_t * ) ( XSPI1_BASE + 0x20 ) ) )
 #define XSPI1_MEM_BASE      0x90000000UL
+#define XSPI_SR_FTF         ( 1UL << 2 )
 #define XSPI_SR_TCF         ( 1UL << 1 )
 #define XSPI_CR_SOFTRESET   ( 1UL << 27 )
 
@@ -71,11 +72,13 @@ extern void vN6PeriphTests( void );
 
 #define CSI_LINE_BYTES      32
 #define CSI_LINES           2
-/* RCC secure alias 0x56028000: SR @0x04 (all *_RDY = 0x0BF3). */
+/* RCC secure alias 0x56028000: ready flags follow CR enable bits. */
 #define RCC_BASE            0x56028000UL
 #define RCC_SR              ( *( ( volatile uint32_t * ) ( RCC_BASE + 0x04 ) ) )
 #define RCC_PLL1CFGR1       ( *( ( volatile uint32_t * ) ( RCC_BASE + 0x80 ) ) )
 #define RCC_CIFR            ( *( ( volatile uint32_t * ) ( RCC_BASE + 0x128 ) ) )
+#define RCC_CSR             ( *( ( volatile uint32_t * ) ( RCC_BASE + 0x800 ) ) )
+#define RCC_CCR             ( *( ( volatile uint32_t * ) ( RCC_BASE + 0x1000 ) ) )
 #define RCC_RDY_MASK        0x0F1FUL
 
 /* USB1 OTG HS (Synopsys DWC2) secure alias + PHYC. */
@@ -380,7 +383,8 @@ static void test_xspi( void )
 
     uart_printf( "XSPI1 SR=%08lx mem %s\r\n",
                  ( unsigned long ) XSPI1_SR,
-                 ( ok && ( ( XSPI1_SR & XSPI_SR_TCF ) != 0UL ) ) ?
+                 ( ok && ( ( XSPI1_SR & ( XSPI_SR_TCF | XSPI_SR_FTF ) ) ==
+                           ( XSPI_SR_TCF | XSPI_SR_FTF ) ) ) ?
                      "XSPI PASS" : "XSPI FAIL" );
 }
 
@@ -436,34 +440,58 @@ static void test_csi( void )
 
 static void test_rcc( void )
 {
-    uint32_t sr = RCC_SR;
+    uint32_t sr0 = RCC_SR;
+    uint32_t cifr0 = RCC_CIFR;
+    uint32_t sr1;
+    uint32_t cifr1;
     int ok;
 
-    /* HAL-style: enable HSI/PLL then poll ready (must not hang). */
+    /* Ready flags follow the CR enable bits: reset is clear, CSR enables
+     * them, CCR clears them again (HAL DeInit / oscillator disable polls). */
     RCC_PLL1CFGR1 = 0x00A05003UL;
-    ok = ( ( sr & RCC_RDY_MASK ) == RCC_RDY_MASK ) &&
-         ( ( RCC_CIFR & RCC_RDY_MASK ) == RCC_RDY_MASK ) &&
+    RCC_CSR = RCC_RDY_MASK;
+    sr1 = RCC_SR;
+    cifr1 = RCC_CIFR;
+    ok = ( ( sr0 & RCC_RDY_MASK ) == 0UL ) &&
+         ( ( cifr0 & RCC_RDY_MASK ) == 0UL ) &&
+         ( ( sr1 & RCC_RDY_MASK ) == RCC_RDY_MASK ) &&
+         ( ( cifr1 & RCC_RDY_MASK ) == RCC_RDY_MASK ) &&
          ( RCC_PLL1CFGR1 == 0x00A05003UL );
 
-    uart_printf( "RCC SR=%08lx CIFR=%08lx %s\r\n",
-                 ( unsigned long ) sr, ( unsigned long ) RCC_CIFR,
+    RCC_CCR = RCC_RDY_MASK;
+    ok = ok && ( ( RCC_SR & RCC_RDY_MASK ) == 0UL ) &&
+               ( ( RCC_CIFR & RCC_RDY_MASK ) == 0UL );
+
+    uart_printf( "RCC SR=%08lx CIFR=%08lx -> %08lx/%08lx %s\r\n",
+                 ( unsigned long ) sr0, ( unsigned long ) cifr0,
+                 ( unsigned long ) sr1, ( unsigned long ) cifr1,
                  ok ? "RCC PASS" : "RCC FAIL" );
 }
 
 static void test_pwr( void )
 {
-    /* PWR secure alias 0x56024800: HAL USB33RDY / VOSRDY spins. */
+    /* PWR secure alias 0x56024800: HAL ready polls must see every ready
+     * bit, while PVDO (supply valid) stays 0. */
+    volatile uint32_t * cr1 = ( volatile uint32_t * ) 0x56024800UL;
+    volatile uint32_t * cr2 = ( volatile uint32_t * ) 0x56024804UL;
     volatile uint32_t * voscr = ( volatile uint32_t * ) 0x56024820UL;
+    volatile uint32_t * svmcr1 = ( volatile uint32_t * ) 0x56024834UL;
+    volatile uint32_t * svmcr2 = ( volatile uint32_t * ) 0x56024838UL;
     volatile uint32_t * svmcr3 = ( volatile uint32_t * ) 0x5602483CUL;
     int ok;
 
     *svmcr3 |= 0x10000UL;   /* USB33EN-ish write */
-    ok = ( ( *svmcr3 & ( 1UL << 18 ) ) != 0UL ) &&
+    ok = ( ( *svmcr3 & 0x00170000UL ) == 0x00170000UL ) &&
          ( ( *voscr & ( ( 1UL << 1 ) | ( 1UL << 17 ) ) ) ==
-           ( ( 1UL << 1 ) | ( 1UL << 17 ) ) );
+           ( ( 1UL << 1 ) | ( 1UL << 17 ) ) ) &&
+         ( ( *cr1 & ( 1UL << 15 ) ) != 0UL ) &&
+         ( ( *svmcr1 & ( 1UL << 16 ) ) != 0UL ) &&
+         ( ( *svmcr2 & ( 1UL << 16 ) ) != 0UL ) &&
+         ( ( *cr2 & ( 1UL << 8 ) ) == 0UL );
 
-    uart_printf( "PWR VOSCR=%08lx SVMCR3=%08lx %s\r\n",
+    uart_printf( "PWR VOSCR=%08lx SVMCR3=%08lx CR1=%08lx %s\r\n",
                  ( unsigned long ) *voscr, ( unsigned long ) *svmcr3,
+                 ( unsigned long ) *cr1,
                  ok ? "PWR PASS" : "PWR FAIL" );
 }
 
